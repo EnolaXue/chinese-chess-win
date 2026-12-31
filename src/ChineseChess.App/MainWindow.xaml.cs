@@ -163,6 +163,13 @@ public partial class MainWindow : Window
 
     private async Task CheckUpdatesInBackgroundAsync()
     {
+        if (!_preferences.AutoCheckUpdates)
+        {
+            if (!_justUpdatedFromPrevious)
+                SetUpdateStatus(UpdateStatusKind.Disabled);
+            return;
+        }
+
         if (!_justUpdatedFromPrevious)
         {
             SetUpdateStatus(UpdateStatusKind.Checking);
@@ -592,6 +599,27 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnAutoUpdateToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSettingEvents)
+            return;
+
+        bool enabled = AutoUpdateToggle.IsChecked == true;
+        _preferences.AutoCheckUpdates = enabled;
+        SafeSavePreferences();
+
+        if (!enabled)
+        {
+            UpdateButton.Visibility = Visibility.Collapsed;
+            if (!_justUpdatedFromPrevious)
+                SetUpdateStatus(UpdateStatusKind.Disabled);
+        }
+        else if (IsLoaded && !_justUpdatedFromPrevious)
+        {
+            SetUpdateStatus(UpdateStatusKind.Idle);
+        }
+    }
+
     private void SyncSettingsToUi()
     {
         _suppressSettingEvents = true;
@@ -607,6 +635,7 @@ public partial class MainWindow : Window
             PlayerSideCombo.SelectedIndex = _session.Settings.PlayerSide == PieceColor.Red ? 0 : 1;
             FirstMoverCombo.SelectedIndex = _session.Settings.FirstMover == PieceColor.Red ? 0 : 1;
             SoundToggle.IsChecked = _preferences.SoundEnabled;
+            AutoUpdateToggle.IsChecked = _preferences.AutoCheckUpdates;
         }
         finally
         {

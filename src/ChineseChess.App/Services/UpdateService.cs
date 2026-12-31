@@ -15,7 +15,8 @@ public enum UpdateStatusKind
     Updated,
     CheckFailed,
     UpdateFailed,
-    Portable
+    Portable,
+    Disabled
 }
 
 public sealed record UpdateCheckResult(
@@ -100,6 +101,7 @@ public sealed class UpdateService
             UpdateStatusKind.CheckFailed => "检查失败",
             UpdateStatusKind.UpdateFailed => "更新失败",
             UpdateStatusKind.Portable => "便携版",
+            UpdateStatusKind.Disabled => "已关闭检查",
             _ => string.Empty
         };
 
@@ -112,7 +114,7 @@ public sealed class UpdateService
 
         try
         {
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
             UpdateInfo? info = await Task.Run(() => _manager.CheckForUpdatesAsync(), linked.Token)

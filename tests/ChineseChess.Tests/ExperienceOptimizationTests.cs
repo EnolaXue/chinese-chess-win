@@ -28,16 +28,19 @@ public class ExperienceOptimizationTests
             // Default when file does not exist
             AppPreferences initial = svc.Load();
             Assert.True(initial.SoundEnabled);
+            Assert.True(initial.AutoCheckUpdates);
 
             // Persist off and last run version
-            svc.Save(new AppPreferences { SoundEnabled = false, LastRunVersion = "1.0.1" });
+            svc.Save(new AppPreferences { SoundEnabled = false, AutoCheckUpdates = false, LastRunVersion = "1.0.1" });
             AppPreferences reloaded = svc.Load();
             Assert.False(reloaded.SoundEnabled);
+            Assert.False(reloaded.AutoCheckUpdates);
             Assert.Equal("1.0.1", reloaded.LastRunVersion);
 
             // Persist back on
-            svc.Save(new AppPreferences { SoundEnabled = true, LastRunVersion = "1.0.1" });
+            svc.Save(new AppPreferences { SoundEnabled = true, AutoCheckUpdates = true, LastRunVersion = "1.0.1" });
             Assert.True(svc.Load().SoundEnabled);
+            Assert.True(svc.Load().AutoCheckUpdates);
 
             // Corrupted file falls back safely to default (sound on)
             File.WriteAllText(settingsPath, "{not-valid-json");
