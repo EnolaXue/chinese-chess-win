@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private bool _isClosing;
     private bool _suppressSettingEvents;
     private bool _engineReady;
+    private bool _justUpdatedFromPrevious;
     private string? _engineError;
 
     public MainWindow()
@@ -43,7 +44,23 @@ public partial class MainWindow : Window
         string enginePath = ResolveEnginePath();
         _engine = new FairyStockfishEngine(enginePath);
 
-        VersionText.Text = $"版本 v{_updateService.CurrentVersion}";
+        string currentVer = _updateService.CurrentVersion;
+        VersionText.Text = $"v{currentVer}";
+
+        // Detect first launch after an upgrade without extra files or network calls
+        if (!string.IsNullOrWhiteSpace(_preferences.LastRunVersion) &&
+            !string.Equals(_preferences.LastRunVersion, currentVer, StringComparison.OrdinalIgnoreCase))
+        {
+            _justUpdatedFromPrevious = true;
+            SetUpdateStatus(UpdateStatusKind.Updated);
+        }
+
+        if (!string.Equals(_preferences.LastRunVersion, currentVer, StringComparison.OrdinalIgnoreCase))
+        {
+            _preferences.LastRunVersion = currentVer;
+            SafeSavePreferences();
+        }
+
         SyncSettingsToUi();
 
         Loaded += OnWindowLoaded;
@@ -131,17 +148,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetUpdateStatus(UpdateStatusKind status, string? targetVersion = null, int? progressPercent = null)
+    {
+        void Apply()
+        {
+            UpdateStatusText.Text = UpdateService.FormatStatusText(status, targetVersion, progressPercent);
+        }
+
+        if (Dispatcher.CheckAccess())
+            Apply();
+        else if (!_isClosing)
+            Dispatcher.BeginInvoke(Apply);
+    }
+
     private async Task CheckUpdatesInBackgroundAsync()
     {
-        UpdateCheckResult res = await _updateService.CheckForUpdatesAsync();
-        if (res.UpdateAvailable && !string.IsNullOrEmpty(res.TargetVersion))
+        if (!_justUpdatedFromPrevious)
         {
-            Dispatcher.Invoke(() =>
-            {
-                UpdateButton.Content = $"发现新版本 v{res.TargetVersion}，点击更新";
-                UpdateButton.Visibility = Visibility.Visible;
-            });
+            SetUpdateStatus(UpdateStatusKind.Checking);
         }
+
+        UpdateCheckResult res = await _updateService.CheckForUpdatesAsync();
+        if (_isClosing)
+            return;
+
+        Dispatcher.Invoke(() =>
+        {
+            if (res.UpdateAvailable && !string.IsNullOrEmpty(res.TargetVersion))
+            {
+                _justUpdatedFromPrevious = false;
+                SetUpdateStatus(UpdateStatusKind.UpdateAvailable, res.TargetVersion);
+                UpdateButton.Content = "立即更新";
+                UpdateButton.Visibility = Visibility.Visible;
+            }
+            else if (res.IsPortable)
+            {
+                if (!_justUpdatedFromPrevious)
+                    SetUpdateStatus(UpdateStatusKind.Portable);
+            }
+            else if (res.Failed)
+            {
+                if (!_justUpdatedFromPrevious)
+                    SetUpdateStatus(UpdateStatusKind.CheckFailed);
+            }
+            else
+            {
+                if (!_justUpdatedFromPrevious)
+                    SetUpdateStatus(UpdateStatusKind.UpToDate);
+            }
+        });
     }
 
     private async void OnUpdateClick(object sender, RoutedEventArgs e)
@@ -164,16 +219,21 @@ public partial class MainWindow : Window
 
         SafeAutoSave();
         UpdateButton.IsEnabled = false;
-        UpdateButton.Content = "正在下载更新...";
+        UpdateButton.Content = "更新中";
+        SetUpdateStatus(UpdateStatusKind.Downloading, progressPercent: 0);
 
         var progress = new Progress<int>(p =>
-            Dispatcher.Invoke(() => UpdateButton.Content = $"正在下载更新 {p}%"));
+            SetUpdateStatus(UpdateStatusKind.Downloading, progressPercent: p));
 
-        var (success, error) = await _updateService.DownloadAndApplyAsync(progress);
-        if (!success)
+        var (success, error) = await _updateService.DownloadAndApplyAsync(
+            progress,
+            onReadyToRestart: () => SetUpdateStatus(UpdateStatusKind.WaitingForRestart));
+
+        if (!success && !_isClosing)
         {
             UpdateButton.IsEnabled = true;
-            UpdateButton.Content = "更新失败，点击重试";
+            UpdateButton.Content = "重试更新";
+            SetUpdateStatus(UpdateStatusKind.UpdateFailed);
             MessageBox.Show(this, error ?? "更新失败。", "更新提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -517,7 +577,11 @@ public partial class MainWindow : Window
         bool enabled = SoundToggle.IsChecked == true;
         _preferences.SoundEnabled = enabled;
         _soundService.IsEnabled = enabled;
+        SafeSavePreferences();
+    }
 
+    private void SafeSavePreferences()
+    {
         try
         {
             _preferencesService.Save(_preferences);

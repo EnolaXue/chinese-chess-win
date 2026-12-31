@@ -4,9 +4,25 @@ using Velopack.Sources;
 
 namespace ChineseChess.App.Services;
 
+public enum UpdateStatusKind
+{
+    Idle,
+    Checking,
+    UpToDate,
+    UpdateAvailable,
+    Downloading,
+    WaitingForRestart,
+    Updated,
+    CheckFailed,
+    UpdateFailed,
+    Portable
+}
+
 public sealed record UpdateCheckResult(
     bool UpdateAvailable,
     string? TargetVersion,
+    bool Failed = false,
+    bool IsPortable = false,
     string? ErrorMessage = null);
 
 /// <summary>
@@ -27,9 +43,7 @@ public sealed class UpdateService
     public UpdateService(string? repositoryUrl = null)
     {
         _repositoryUrl = string.IsNullOrWhiteSpace(repositoryUrl) ? DefaultRepositoryUrl : repositoryUrl;
-
-        var ver = Assembly.GetEntryAssembly()?.GetName().Version;
-        CurrentVersion = ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "1.0.0";
+        CurrentVersion = ResolveRuntimeVersion();
 
         try
         {
@@ -45,11 +59,55 @@ public sealed class UpdateService
         }
     }
 
+    public static string ResolveRuntimeVersion(Assembly? assembly = null)
+    {
+        Assembly? target = assembly ?? Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
+        if (target is null)
+            return "未知";
+
+        string? infoVer = target.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {
+            int plusIdx = infoVer.IndexOf('+');
+            string cleaned = plusIdx >= 0 ? infoVer[..plusIdx] : infoVer;
+            cleaned = cleaned.Trim();
+            if (!string.IsNullOrEmpty(cleaned))
+                return cleaned;
+        }
+
+        Version? asmVer = target.GetName().Version;
+        if (asmVer is not null)
+            return asmVer.Build >= 0 ? $"{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : asmVer.ToString();
+
+        return "未知";
+    }
+
+    public static string FormatStatusText(
+        UpdateStatusKind status,
+        string? targetVersion = null,
+        int? progressPercent = null) => status switch
+        {
+            UpdateStatusKind.Checking => "检查更新中...",
+            UpdateStatusKind.UpToDate => "已是最新",
+            UpdateStatusKind.UpdateAvailable => string.IsNullOrWhiteSpace(targetVersion)
+                ? "发现新版本"
+                : $"发现 v{targetVersion}",
+            UpdateStatusKind.Downloading => progressPercent is >= 0
+                ? $"下载中 {Math.Clamp(progressPercent.Value, 0, 100)}%"
+                : "下载中...",
+            UpdateStatusKind.WaitingForRestart => "等待重启...",
+            UpdateStatusKind.Updated => "更新完成",
+            UpdateStatusKind.CheckFailed => "检查失败",
+            UpdateStatusKind.UpdateFailed => "更新失败",
+            UpdateStatusKind.Portable => "便携版",
+            _ => string.Empty
+        };
+
     public async Task<UpdateCheckResult> CheckForUpdatesAsync(CancellationToken cancellationToken = default)
     {
         if (_manager is null || !_manager.IsInstalled)
         {
-            return new UpdateCheckResult(false, null, "当前为便携/开发版本，未启用自动更新。");
+            return new UpdateCheckResult(false, null, Failed: false, IsPortable: true, "当前为便携/开发版本，未启用自动更新。");
         }
 
         try
@@ -71,12 +129,13 @@ public sealed class UpdateService
         }
         catch (Exception ex)
         {
-            return new UpdateCheckResult(false, null, $"检查更新失败（可继续离线游玩）：{ex.Message}");
+            return new UpdateCheckResult(false, null, Failed: true, IsPortable: false, $"检查更新失败（可继续离线游玩）：{ex.Message}");
         }
     }
 
     public async Task<(bool Success, string? ErrorMessage)> DownloadAndApplyAsync(
         IProgress<int>? progress = null,
+        Action? onReadyToRestart = null,
         CancellationToken cancellationToken = default)
     {
         if (_manager is null || _pendingUpdate is null)
@@ -88,6 +147,8 @@ public sealed class UpdateService
                 _pendingUpdate,
                 p => progress?.Report(p),
                 cancellationToken).ConfigureAwait(false);
+
+            onReadyToRestart?.Invoke();
 
             // Velopack verifies package integrity (SHA-1/SHA-256) before applying
             _manager.ApplyUpdatesAndRestart(_pendingUpdate);

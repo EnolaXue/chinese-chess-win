@@ -29,12 +29,14 @@ public class ExperienceOptimizationTests
             AppPreferences initial = svc.Load();
             Assert.True(initial.SoundEnabled);
 
-            // Persist off
-            svc.Save(new AppPreferences { SoundEnabled = false });
-            Assert.False(svc.Load().SoundEnabled);
+            // Persist off and last run version
+            svc.Save(new AppPreferences { SoundEnabled = false, LastRunVersion = "1.0.1" });
+            AppPreferences reloaded = svc.Load();
+            Assert.False(reloaded.SoundEnabled);
+            Assert.Equal("1.0.1", reloaded.LastRunVersion);
 
             // Persist back on
-            svc.Save(new AppPreferences { SoundEnabled = true });
+            svc.Save(new AppPreferences { SoundEnabled = true, LastRunVersion = "1.0.1" });
             Assert.True(svc.Load().SoundEnabled);
 
             // Corrupted file falls back safely to default (sound on)

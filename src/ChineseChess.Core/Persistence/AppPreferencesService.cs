@@ -6,6 +6,7 @@ namespace ChineseChess.Core.Persistence;
 public sealed class AppPreferences
 {
     public bool SoundEnabled { get; set; } = true;
+    public string? LastRunVersion { get; set; }
 }
 
 /// <summary>
