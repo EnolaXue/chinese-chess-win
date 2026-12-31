@@ -13,9 +13,9 @@
     <RootNamespace>ChineseChess.App</RootNamespace>
     <Product>中国象棋</Product>
     <Company>Personal</Company>
-    <Version>1.0.0</Version>
-    <FileVersion>1.0.0.0</FileVersion>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Version>1.0.1</Version>
+    <FileVersion>1.0.1.0</FileVersion>
+    <AssemblyVersion>1.0.1.0</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -28,6 +28,8 @@
 
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\Sounds\move_player.wav" />
+    <Resource Include="Assets\Sounds\move_ai.wav" />
   </ItemGroup>
 
   <!-- Copy Fairy-Stockfish engine into output if present in repo engine/ folder -->

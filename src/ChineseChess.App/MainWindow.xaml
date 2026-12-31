@@ -167,7 +167,23 @@
                         <RowDefinition Height="6"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Text="走棋记录" FontSize="14" FontWeight="SemiBold" Foreground="#4E342E"/>
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="走棋记录" FontSize="14" FontWeight="SemiBold" Foreground="#4E342E" VerticalAlignment="Center"/>
+                        <CheckBox x:Name="SoundToggle"
+                                  Grid.Column="1"
+                                  Content="落子音效"
+                                  IsChecked="True"
+                                  FontSize="13"
+                                  Foreground="#5D4037"
+                                  VerticalAlignment="Center"
+                                  Cursor="Hand"
+                                  Checked="OnSoundToggleChanged"
+                                  Unchecked="OnSoundToggleChanged"/>
+                    </Grid>
                     <ListBox x:Name="HistoryListBox"
                              Grid.Row="2"
                              FontSize="14"

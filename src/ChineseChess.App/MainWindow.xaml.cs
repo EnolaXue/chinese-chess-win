@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,13 +17,18 @@ public partial class MainWindow : Window
 {
     private readonly GameSession _session = new();
     private readonly GameSaveService _saveService = new();
+    private readonly AppPreferencesService _preferencesService = new();
+    private readonly SoundService _soundService = new();
     private readonly UpdateService _updateService = new();
     private readonly FairyStockfishEngine _engine;
 
+    private AppPreferences _preferences;
     private Position? _selectedPosition;
     private List<Move> _selectedLegalMoves = [];
     private CancellationTokenSource? _aiCts;
+    private long _turnGeneration;
     private bool _isAiThinking;
+    private bool _isClosing;
     private bool _suppressSettingEvents;
     private bool _engineReady;
     private string? _engineError;
@@ -30,6 +36,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+
+        _preferences = _preferencesService.Load();
+        _soundService.IsEnabled = _preferences.SoundEnabled;
 
         string enginePath = ResolveEnginePath();
         _engine = new FairyStockfishEngine(enginePath);
@@ -195,19 +204,32 @@ public partial class MainWindow : Window
         // Moving selected piece to target
         if (_selectedPosition is { } from)
         {
-            if (_session.TryMakeMove(from, clicked, out _))
+            Piece capturedBeforeMove = _session.Board[clicked];
+            if (_session.TryMakeMove(from, clicked, out Move? appliedMove) && appliedMove is not null)
             {
+                long playerMoveTimestamp = Stopwatch.GetTimestamp();
+                long moveGen = _turnGeneration;
+
                 ClearSelection();
                 SafeAutoSave();
+                _soundService.PlayPlayerMove();
                 RefreshBoardAndUi();
+
+                Task<bool> animTask = BoardControl.AnimateMoveAsync(
+                    appliedMove,
+                    capturedBeforeMove.IsEmpty ? null : capturedBeforeMove);
 
                 if (_session.IsGameOver)
                 {
-                    ShowGameOverMessage();
+                    bool animCompleted = await animTask;
+                    if (!_isClosing && moveGen == _turnGeneration && animCompleted && _session.IsGameOver)
+                    {
+                        ShowGameOverMessage();
+                    }
                 }
                 else if (_engineReady)
                 {
-                    await TriggerAiTurnAsync();
+                    await TriggerAiTurnAsync(playerMoveTimestamp);
                 }
             }
             else
@@ -218,12 +240,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task TriggerAiTurnAsync()
+    private async Task TriggerAiTurnAsync(long? responseStartTimestamp = null)
     {
-        if (!_engineReady || _session.IsGameOver || _session.IsHumanTurn)
+        if (_isClosing || !_engineReady || _session.IsGameOver || _session.IsHumanTurn)
             return;
 
         CancelAiThinking();
+        long gen = _turnGeneration;
+        long startTimestamp = responseStartTimestamp ?? Stopwatch.GetTimestamp();
+
         _aiCts = new CancellationTokenSource();
         CancellationToken token = _aiCts.Token;
 
@@ -237,52 +262,90 @@ public partial class MainWindow : Window
             Difficulty diff = _session.Settings.Difficulty;
             string? bestUci = await _engine.GetBestMoveAsync(fen, diff, token);
 
-            if (token.IsCancellationRequested)
+            if (_isClosing || gen != _turnGeneration || token.IsCancellationRequested)
                 return;
 
-            if (!string.IsNullOrEmpty(bestUci) && _session.TryMakeUciMove(bestUci, out _))
+            // Only pad remaining time up to 1200ms; never extend searches already >= 1200ms
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+            TimeSpan remainingDelay = AiResponseTiming.ComputeRemainingDelay(elapsed);
+            if (remainingDelay > TimeSpan.Zero)
             {
-                SafeAutoSave();
+                await Task.Delay(remainingDelay, token);
+            }
+
+            if (_isClosing || gen != _turnGeneration || token.IsCancellationRequested)
+                return;
+
+            Move? appliedAiMove = null;
+            Piece capturedBeforeMove = Piece.Empty;
+
+            if (!string.IsNullOrEmpty(bestUci) && _session.Board.TryParseUciMove(bestUci, out Move? parsedMove) && parsedMove is not null)
+            {
+                capturedBeforeMove = _session.Board[parsedMove.To];
+                if (_session.TryMakeUciMove(bestUci, out appliedAiMove))
+                {
+                    SafeAutoSave();
+                }
             }
             else if (!_session.IsGameOver)
             {
                 // Fallback: if engine returned null/illegal on edge case, pick first legal move
                 var fallbackMoves = _session.Board.GetAllLegalMoves();
-                if (fallbackMoves.Count > 0 && _session.TryMakeUciMove(fallbackMoves[0].UciString, out _))
+                if (fallbackMoves.Count > 0)
                 {
-                    SafeAutoSave();
+                    capturedBeforeMove = _session.Board[fallbackMoves[0].To];
+                    if (_session.TryMakeUciMove(fallbackMoves[0].UciString, out appliedAiMove))
+                    {
+                        SafeAutoSave();
+                    }
+                }
+            }
+
+            if (appliedAiMove is not null)
+            {
+                _isAiThinking = false;
+                RefreshBoardAndUi();
+                _soundService.PlayAiMove();
+
+                bool animCompleted = await BoardControl.AnimateMoveAsync(
+                    appliedAiMove,
+                    capturedBeforeMove.IsEmpty ? null : capturedBeforeMove);
+
+                if (!_isClosing && gen == _turnGeneration && !token.IsCancellationRequested && animCompleted && _session.IsGameOver)
+                {
+                    ShowGameOverMessage();
                 }
             }
         }
         catch (OperationCanceledException)
         {
-            // Expected on undo / restart / load
+            // Expected on undo / restart / load / close
         }
         catch (Exception ex)
         {
-            if (!token.IsCancellationRequested)
+            if (!_isClosing && gen == _turnGeneration && !token.IsCancellationRequested)
             {
                 MessageBox.Show(this, $"电脑走棋时发生异常：{ex.Message}", "引擎提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
         finally
         {
-            _isAiThinking = false;
-            RefreshBoardAndUi();
-
-            if (!token.IsCancellationRequested && _session.IsGameOver)
+            if (!_isClosing && gen == _turnGeneration)
             {
-                ShowGameOverMessage();
+                _isAiThinking = false;
+                RefreshBoardAndUi();
             }
         }
     }
 
     private void CancelAiThinking()
     {
+        unchecked { _turnGeneration++; }
         try { _aiCts?.Cancel(); } catch { }
         _aiCts?.Dispose();
         _aiCts = null;
         _isAiThinking = false;
+        BoardControl.CancelAnimation();
     }
 
     private async void OnUndoClick(object sender, RoutedEventArgs e)
@@ -446,6 +509,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnSoundToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSettingEvents)
+            return;
+
+        bool enabled = SoundToggle.IsChecked == true;
+        _preferences.SoundEnabled = enabled;
+        _soundService.IsEnabled = enabled;
+
+        try
+        {
+            _preferencesService.Save(_preferences);
+        }
+        catch
+        {
+            // Never interrupt gameplay if disk write temporarily fails
+        }
+    }
+
     private void SyncSettingsToUi()
     {
         _suppressSettingEvents = true;
@@ -460,6 +542,7 @@ public partial class MainWindow : Window
             };
             PlayerSideCombo.SelectedIndex = _session.Settings.PlayerSide == PieceColor.Red ? 0 : 1;
             FirstMoverCombo.SelectedIndex = _session.Settings.FirstMover == PieceColor.Red ? 0 : 1;
+            SoundToggle.IsChecked = _preferences.SoundEnabled;
         }
         finally
         {
@@ -583,8 +666,10 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        _isClosing = true;
         CancelAiThinking();
         SafeAutoSave();
+        _soundService.Dispose();
         _engine.Dispose();
     }
 }

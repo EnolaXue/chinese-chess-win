@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
@@ -15,12 +16,22 @@ public sealed class XiangqiBoardControl : FrameworkElement
     private const double LogicalWidth = LogicalMarginX * 2 + LogicalCell * 8;   // 620
     private const double LogicalHeight = LogicalMarginY * 2 + LogicalCell * 9;  // 682
 
+    public const double MoveAnimationDurationMs = 180.0;
+
+    private sealed record MoveAnimationState(
+        Move Move,
+        Piece? CapturedPiece,
+        long StartTimestamp,
+        TaskCompletionSource<bool> Completion);
+
     private XiangqiBoard? _board;
     private Position? _selectedPosition;
     private IReadOnlyList<Move> _legalMoves = [];
     private Move? _lastMove;
     private bool _isFlipped;
     private bool _isInteractive = true;
+    private MoveAnimationState? _animation;
+    private bool _isRenderingHooked;
 
     public event EventHandler<Position>? IntersectionClicked;
 
@@ -52,6 +63,68 @@ public sealed class XiangqiBoardControl : FrameworkElement
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
         Cursor = Cursors.Hand;
+        Unloaded += (_, _) => CancelAnimation();
+    }
+
+    public Task<bool> AnimateMoveAsync(Move move, Piece? capturedPiece = null)
+    {
+        CancelAnimation();
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _animation = new MoveAnimationState(move, capturedPiece, Stopwatch.GetTimestamp(), tcs);
+
+        if (!_isRenderingHooked)
+        {
+            CompositionTarget.Rendering += OnAnimationRendering;
+            _isRenderingHooked = true;
+        }
+
+        InvalidateVisual();
+        return tcs.Task;
+    }
+
+    public void CancelAnimation()
+    {
+        MoveAnimationState? prev = _animation;
+        _animation = null;
+
+        if (_isRenderingHooked)
+        {
+            CompositionTarget.Rendering -= OnAnimationRendering;
+            _isRenderingHooked = false;
+        }
+
+        if (prev is not null)
+        {
+            prev.Completion.TrySetResult(false);
+            InvalidateVisual();
+        }
+    }
+
+    private void OnAnimationRendering(object? sender, EventArgs e)
+    {
+        if (_animation is null)
+        {
+            CancelAnimation();
+            return;
+        }
+
+        double elapsedMs = Stopwatch.GetElapsedTime(_animation.StartTimestamp).TotalMilliseconds;
+        if (elapsedMs >= MoveAnimationDurationMs)
+        {
+            MoveAnimationState completed = _animation;
+            _animation = null;
+            if (_isRenderingHooked)
+            {
+                CompositionTarget.Rendering -= OnAnimationRendering;
+                _isRenderingHooked = false;
+            }
+            InvalidateVisual();
+            completed.Completion.TrySetResult(true);
+            return;
+        }
+
+        InvalidateVisual();
     }
 
     public void UpdateState(
@@ -363,46 +436,103 @@ public sealed class XiangqiBoardControl : FrameworkElement
         selectedPen.Freeze();
 
         const double radius = 27.5;
+        MoveAnimationState? anim = _animation;
+        Position? animatedTo = anim?.Move.To;
 
         for (int r = 0; r < XiangqiBoard.Rows; r++)
         {
             for (int c = 0; c < XiangqiBoard.Cols; c++)
             {
+                if (animatedTo is { } target && target.Row == r && target.Col == c)
+                {
+                    // Draw captured piece underneath while the moving piece is still sliding in
+                    if (anim?.CapturedPiece is { IsEmpty: false } captured)
+                    {
+                        DrawSinglePiece(dc, captured, ToCanvasPoint(r, c), isSelected: false, lifted: false,
+                            radius, shadowBrush, pieceFill, outerRimPen, redBrush, redRingPen, blackBrush, blackRingPen,
+                            selectedPen, typeface, dpi);
+                    }
+                    continue;
+                }
+
                 Piece piece = _board[r, c];
                 if (piece.IsEmpty) continue;
 
                 Point center = ToCanvasPoint(r, c);
                 bool isSelected = _selectedPosition is { } sel && sel.Row == r && sel.Col == c;
 
-                if (isSelected)
-                {
-                    dc.DrawEllipse(null, selectedPen, center, radius + 3.2, radius + 3.2);
-                }
-
-                // Soft shadow
-                dc.DrawEllipse(shadowBrush, null, new Point(center.X + 2.2, center.Y + 3.0), radius, radius);
-
-                // Piece disc
-                dc.DrawEllipse(pieceFill, outerRimPen, center, radius, radius);
-
-                // Inner ring
-                Pen ringPen = piece.Color == PieceColor.Red ? redRingPen : blackRingPen;
-                dc.DrawEllipse(null, ringPen, center, radius - 4.5, radius - 4.5);
-
-                // Character
-                Brush textBrush = piece.Color == PieceColor.Red ? redBrush : blackBrush;
-                var ft = new FormattedText(
-                    piece.ChineseChar,
-                    CultureInfo.CurrentUICulture,
-                    FlowDirection.LeftToRight,
-                    typeface,
-                    31,
-                    textBrush,
-                    dpi);
-
-                dc.DrawText(ft, new Point(center.X - ft.Width / 2, center.Y - ft.Height / 2 - 1));
+                DrawSinglePiece(dc, piece, center, isSelected, lifted: false,
+                    radius, shadowBrush, pieceFill, outerRimPen, redBrush, redRingPen, blackBrush, blackRingPen,
+                    selectedPen, typeface, dpi);
             }
         }
+
+        // Draw moving piece on top with smooth cubic ease-out
+        if (anim is not null)
+        {
+            double elapsedMs = Stopwatch.GetElapsedTime(anim.StartTimestamp).TotalMilliseconds;
+            double t = Math.Clamp(elapsedMs / MoveAnimationDurationMs, 0.0, 1.0);
+            double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+
+            Point fromPt = ToCanvasPoint(anim.Move.From.Row, anim.Move.From.Col);
+            Point toPt = ToCanvasPoint(anim.Move.To.Row, anim.Move.To.Col);
+            var currentPt = new Point(
+                fromPt.X + (toPt.X - fromPt.X) * eased,
+                fromPt.Y + (toPt.Y - fromPt.Y) * eased);
+
+            DrawSinglePiece(dc, anim.Move.MovedPiece, currentPt, isSelected: false, lifted: true,
+                radius, shadowBrush, pieceFill, outerRimPen, redBrush, redRingPen, blackBrush, blackRingPen,
+                selectedPen, typeface, dpi);
+        }
+    }
+
+    private static void DrawSinglePiece(
+        DrawingContext dc,
+        Piece piece,
+        Point center,
+        bool isSelected,
+        bool lifted,
+        double radius,
+        Brush shadowBrush,
+        Brush pieceFill,
+        Pen outerRimPen,
+        Brush redBrush,
+        Pen redRingPen,
+        Brush blackBrush,
+        Pen blackRingPen,
+        Pen selectedPen,
+        Typeface typeface,
+        double dpi)
+    {
+        if (isSelected)
+        {
+            dc.DrawEllipse(null, selectedPen, center, radius + 3.2, radius + 3.2);
+        }
+
+        // Soft shadow (slightly larger offset while piece is lifted during slide animation)
+        double shadowOffsetX = lifted ? 4.2 : 2.2;
+        double shadowOffsetY = lifted ? 5.5 : 3.0;
+        dc.DrawEllipse(shadowBrush, null, new Point(center.X + shadowOffsetX, center.Y + shadowOffsetY), radius, radius);
+
+        // Piece disc
+        dc.DrawEllipse(pieceFill, outerRimPen, center, radius, radius);
+
+        // Inner ring
+        Pen ringPen = piece.Color == PieceColor.Red ? redRingPen : blackRingPen;
+        dc.DrawEllipse(null, ringPen, center, radius - 4.5, radius - 4.5);
+
+        // Character
+        Brush textBrush = piece.Color == PieceColor.Red ? redBrush : blackBrush;
+        var ft = new FormattedText(
+            piece.ChineseChar,
+            CultureInfo.CurrentUICulture,
+            FlowDirection.LeftToRight,
+            typeface,
+            31,
+            textBrush,
+            dpi);
+
+        dc.DrawText(ft, new Point(center.X - ft.Width / 2, center.Y - ft.Height / 2 - 1));
     }
 
     private void DrawLegalMoveHints(DrawingContext dc)
