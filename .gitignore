@@ -1,0 +1,36 @@
+# Build outputs
+bin/
+obj/
+publish/
+Releases/
+artifacts/
+*.user
+*.suo
+*.vs/
+.vs/
+
+# Sensitive / local-only files (NEVER commit to public repo)
+docs/硬件调研报告.md
+docs/*硬件*
+docs/*截图*
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.webp
+!src/**/Assets/*.ico
+
+# Local downloaded engine binaries (CI downloads & verifies by SHA-256)
+engine/*.exe
+
+# Save files & local test data
+Saves/
+*.save.json
+*.bak
+
+# IDE & OS
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+*.log
